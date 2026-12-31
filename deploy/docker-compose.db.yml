@@ -11,8 +11,8 @@ services:
       # SECURITY: Bound ONLY to loopback 127.0.0.1 — NEVER expose 1433 to 0.0.0.0!
       - "127.0.0.1:1433:1433"
     volumes:
-      - mssql_data:/var/opt/mssql/data
-      - mssql_backups:/var/opt/mssql/backups
+      # Mount parent /var/opt/mssql so non-root `mssql` (UID 10001) owns data & backups
+      - mssql_data:/var/opt/mssql
     networks:
       - ticketflow-net
     healthcheck:
@@ -29,4 +29,3 @@ networks:
 
 volumes:
   mssql_data:
-  mssql_backups:
