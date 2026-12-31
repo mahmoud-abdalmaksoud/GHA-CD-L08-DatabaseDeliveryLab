@@ -28,7 +28,7 @@ echo "==> [1/4] Pre-Migration Backup: ${BACKUP_FILE}"
 docker exec ticketflow-sqlserver mkdir -p /var/opt/mssql/backups
 docker exec ticketflow-sqlserver "${SQLCMD}" \
   -S localhost -U sa -P "${MSSQL_SA_PASSWORD}" -b -C \
-  -Q "BACKUP DATABASE [TicketFlowDb] TO DISK = N'${BACKUP_FILE}' WITH COMPRESSION, CHECKSUM, INIT, STATS = 50;"
+  -Q "BACKUP DATABASE [TicketFlowDb] TO DISK = N'${BACKUP_FILE}' WITH CHECKSUM, INIT, STATS = 50;"
 
 echo "==> [2/4] Verifying Backup Integrity (RESTORE VERIFYONLY)..."
 docker exec ticketflow-sqlserver "${SQLCMD}" \
