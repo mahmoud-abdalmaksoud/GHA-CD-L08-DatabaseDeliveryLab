@@ -37,9 +37,9 @@ docker exec ticketflow-sqlserver "${SQLCMD}" \
 
 echo "==> [3/4] Applying Idempotent Migration Script (${MIGRATE_SQL_PATH}) as tf_migrator..."
 # CRITICAL: `-b` makes sqlcmd exit non-zero on SQL errors (prevents FAIL-L08-01 silent failure!)
-docker exec -i ticketflow-sqlserver "${SQLCMD}" \
-  -S localhost -U tf_migrator -P "${TF_MIGRATOR_PASSWORD}" -b -C -d TicketFlowDb \
-  < "${MIGRATE_SQL_PATH}"
+# Strip leading UTF-8 BOM emitted by `dotnet ef migrations script` (Linux sqlcmd fails with Msg 102 otherwise)
+sed '1s/^\xEF\xBB\xBF//' "${MIGRATE_SQL_PATH}" | docker exec -i ticketflow-sqlserver "${SQLCMD}" \
+  -S localhost -U tf_migrator -P "${TF_MIGRATOR_PASSWORD}" -b -C -d TicketFlowDb
 
 echo "==> [4/4] Recording Applied Migrations from __EFMigrationsHistory..."
 docker exec ticketflow-sqlserver "${SQLCMD}" \
