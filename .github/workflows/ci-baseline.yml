@@ -26,6 +26,11 @@ jobs:
           dotnet build TicketFlow.sln -c Release --no-restore
           dotnet test tests/TicketFlow.UnitTests/TicketFlow.UnitTests.csproj -c Release --no-build
 
+      - name: Normalize repository name to lowercase for GHCR
+        id: meta
+        run: |
+          echo "repo_lc=$(echo '${{ github.repository }}' | tr '[:upper:]' '[:lower:]')" >> "$GITHUB_OUTPUT"
+
       - name: Log in to GHCR
         uses: docker/login-action@v3
         with:
@@ -40,7 +45,7 @@ jobs:
           context: .
           file: src/TicketFlow.Api/Dockerfile
           push: true
-          tags: ghcr.io/${{ github.repository }}/ticketflow-api:${{ github.ref_name }}
+          tags: ghcr.io/${{ steps.meta.outputs.repo_lc }}/ticketflow-api:${{ github.ref_name }}
 
       - name: Build & Push Angular Web Image (Build Once!)
         id: web_image
@@ -49,15 +54,16 @@ jobs:
           context: .
           file: src/ticketflow-web/Dockerfile
           push: true
-          tags: ghcr.io/${{ github.repository }}/ticketflow-web:${{ github.ref_name }}
+          tags: ghcr.io/${{ steps.meta.outputs.repo_lc }}/ticketflow-web:${{ github.ref_name }}
 
-      # =======================================================================
-      # TODO (Milestone 2): Install dotnet-ef & generate idempotent migrate.sql
-      #   dotnet tool install --global dotnet-ef --version 10.*
-      #   dotnet ef migrations script --idempotent \
-      #     --project src/TicketFlow.Api/TicketFlow.Api.csproj \
-      #     --output migrate.sql
-      # =======================================================================
+      - name: Install dotnet-ef & generate idempotent migrate.sql
+        run: |
+          dotnet tool install --global dotnet-ef --version 10.*
+          export PATH="$PATH:$HOME/.dotnet/tools"
+          dotnet ef migrations script --idempotent \
+            --project src/TicketFlow.Api/TicketFlow.Api.csproj \
+            --output migrate.sql
+          ls -lh migrate.sql
 
       - name: Generate release-manifest.json
         run: |
@@ -65,8 +71,8 @@ jobs:
           {
             "releaseTag": "${{ github.ref_name }}",
             "commitSha": "${{ github.sha }}",
-            "apiImage": "ghcr.io/${{ github.repository }}/ticketflow-api@${{ steps.api_image.outputs.digest }}",
-            "webImage": "ghcr.io/${{ github.repository }}/ticketflow-web@${{ steps.web_image.outputs.digest }}"
+            "apiImage": "ghcr.io/${{ steps.meta.outputs.repo_lc }}/ticketflow-api@${{ steps.api_image.outputs.digest }}",
+            "webImage": "ghcr.io/${{ steps.meta.outputs.repo_lc }}/ticketflow-web@${{ steps.web_image.outputs.digest }}"
           }
           EOF
 
@@ -74,9 +80,9 @@ jobs:
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
-          # TODO (Milestone 2): Also attach migrate.sql to this release!
           gh release create "${{ github.ref_name }}" \
             release-manifest.json \
+            migrate.sql \
             deploy/docker-compose.app.yml \
             --title "TicketFlow ${{ github.ref_name }}" \
-            --notes "Automated CI baseline release for Lesson 08."
+            --notes "Automated CI baseline release for Lesson 08 (includes idempotent migrate.sql)."

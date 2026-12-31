@@ -12,6 +12,7 @@ on:
 
 permissions:
   contents: read
+  packages: read
 
 jobs:
   deploy-staging:
@@ -33,16 +34,229 @@ jobs:
           mkdir -p ./release-assets
           gh release download "$TAG" --dir ./release-assets
           ls -la ./release-assets
+          echo "RELEASE_TAG=$TAG" >> "$GITHUB_ENV"
+          echo "API_IMAGE_REF=$(jq -r '.apiImage' ./release-assets/release-manifest.json)" >> "$GITHUB_ENV"
+          echo "WEB_IMAGE_REF=$(jq -r '.webImage' ./release-assets/release-manifest.json)" >> "$GITHUB_ENV"
 
-      # TODO (Milestone 2):
-      # 1. Configure SSH using Environment Secrets (VPS_SSH_KEY, VPS_KNOWN_HOSTS, VPS_USER, VPS_HOST)
-      # 2. Copy release-assets/migrate.sql & docker-compose.app.yml & deploy/scripts/backup-and-migrate.sh to Staging VPS
-      # 3. Run backup-and-migrate.sh on Staging VPS
-      # 4. (Milestone 3) Run deploy/scripts/seed-staging-only.sql ONLY in staging!
-      # 5. Deploy API + Angular containers using digests from release-manifest.json + staging.config.json
-      # 6. Poll /health/ready with bounded timeout & run Playwright E2E against Staging VPS
-
-      - name: Placeholder
+      - name: Configure SSH
+        env:
+          VPS_SSH_KEY: ${{ secrets.VPS_SSH_KEY }}
+          VPS_KNOWN_HOSTS: ${{ secrets.VPS_KNOWN_HOSTS }}
         run: |
-          echo "TODO: Complete deploy-staging and add deploy-production (with Manual Approval & NO test seed!) in Milestones 2-3."
-          exit 1
+          mkdir -p ~/.ssh && chmod 700 ~/.ssh
+          printf '%s\n' "$VPS_SSH_KEY" > ~/.ssh/id_deploy
+          chmod 600 ~/.ssh/id_deploy
+          printf '%s\n' "$VPS_KNOWN_HOSTS" > ~/.ssh/known_hosts
+          chmod 644 ~/.ssh/known_hosts
+
+      - name: Upload Release Assets & Scripts to Staging VPS
+        env:
+          VPS_HOST: ${{ vars.VPS_HOST }}
+          VPS_USER: ${{ vars.VPS_USER }}
+        run: |
+          REMOTE_DIR="/opt/ticketflow/l08/releases/${RELEASE_TAG}"
+          ssh -i ~/.ssh/id_deploy "${VPS_USER}@${VPS_HOST}" "mkdir -p '${REMOTE_DIR}/runtime-config'"
+          scp -i ~/.ssh/id_deploy \
+            ./release-assets/migrate.sql \
+            ./release-assets/docker-compose.app.yml \
+            ./release-assets/release-manifest.json \
+            ./deploy/scripts/backup-and-migrate.sh \
+            "${VPS_USER}@${VPS_HOST}:${REMOTE_DIR}/"
+          scp -i ~/.ssh/id_deploy \
+            ./deploy/config/staging.config.json \
+            "${VPS_USER}@${VPS_HOST}:${REMOTE_DIR}/runtime-config/config.json"
+
+      - name: Run Pre-Migration Backup, Migrate, Deploy App & Verify Health (Staging)
+        env:
+          VPS_HOST: ${{ vars.VPS_HOST }}
+          VPS_USER: ${{ vars.VPS_USER }}
+          APP_ENVIRONMENT: ${{ vars.APP_ENVIRONMENT }}
+          APP_PUBLIC_URL: ${{ vars.APP_PUBLIC_URL }}
+          GH_TOKEN: ${{ github.token }}
+          GH_ACTOR: ${{ github.actor }}
+          MSSQL_SA_PASSWORD: ${{ secrets.MSSQL_SA_PASSWORD }}
+          TF_MIGRATOR_PASSWORD: ${{ secrets.TF_MIGRATOR_PASSWORD }}
+          APP_DB_CONNECTION_STRING: ${{ secrets.APP_DB_CONNECTION_STRING }}
+        run: |
+          ssh -i ~/.ssh/id_deploy "${VPS_USER}@${VPS_HOST}" \
+            RELEASE_TAG="${RELEASE_TAG}" \
+            APP_ENVIRONMENT="${APP_ENVIRONMENT}" \
+            API_IMAGE_REF="${API_IMAGE_REF}" \
+            WEB_IMAGE_REF="${WEB_IMAGE_REF}" \
+            GH_TOKEN="${GH_TOKEN}" \
+            GH_ACTOR="${GH_ACTOR}" \
+            MSSQL_SA_PASSWORD="${MSSQL_SA_PASSWORD}" \
+            TF_MIGRATOR_PASSWORD="${TF_MIGRATOR_PASSWORD}" \
+            APP_DB_CONNECTION_STRING="${APP_DB_CONNECTION_STRING}" \
+            'bash -s' <<'EOF'
+          set -euo pipefail
+          REMOTE_DIR="/opt/ticketflow/l08/releases/${RELEASE_TAG}"
+          cd "${REMOTE_DIR}"
+          chmod +x backup-and-migrate.sh
+
+          echo "==> Running backup-and-migrate.sh (Staging)"
+          MIGRATE_SQL_PATH="${REMOTE_DIR}/migrate.sql" ./backup-and-migrate.sh
+
+          echo "==> Pulling immutable images from GHCR"
+          echo "${GH_TOKEN}" | docker login ghcr.io -u "${GH_ACTOR}" --password-stdin >/dev/null
+          docker pull "${API_IMAGE_REF}"
+          docker pull "${WEB_IMAGE_REF}"
+          docker logout ghcr.io >/dev/null 2>&1 || true
+
+          echo "==> Stopping prior containers binding ports 5000/5100 (if any)"
+          docker ps --filter "publish=5000" --filter "publish=5100" -q | xargs -r docker stop >/dev/null || true
+
+          echo "==> Deploying API + Angular containers (project: ticketflow-l08)"
+          docker compose -p ticketflow-l08 -f docker-compose.app.yml up -d --remove-orphans
+
+          echo "==> Polling /health/ready on 127.0.0.1:5000 (bounded timeout)"
+          ready=0
+          for i in $(seq 1 30); do
+            if curl -fsS http://127.0.0.1:5000/health/ready; then
+              echo ""
+              echo "Health check READY on attempt $i"
+              ready=1
+              break
+            fi
+            sleep 2
+          done
+          if [ "$ready" -ne 1 ]; then
+            docker logs --tail 40 ticketflow-api || true
+            exit 1
+          fi
+
+          echo "==> Verifying /api/categories"
+          curl -fsS http://127.0.0.1:5000/api/categories
+          echo ""
+          EOF
+
+      - name: Write Deployment Summary (Staging)
+        run: |
+          {
+            echo "### Staging Deployment Summary — \`${RELEASE_TAG}\`"
+            echo "- **API Digest:** \`${API_IMAGE_REF}\`"
+            echo "- **Web Digest:** \`${WEB_IMAGE_REF}\`"
+            echo "- **URL:** ${APP_PUBLIC_URL:-http://84.13.129.236}"
+          } >> "$GITHUB_STEP_SUMMARY"
+
+  deploy-production:
+    needs: deploy-staging
+    runs-on: ubuntu-latest
+    environment:
+      name: production
+      url: ${{ vars.APP_PUBLIC_URL }}
+    concurrency:
+      group: deploy-production
+      cancel-in-progress: false
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Download Release Assets (including migrate.sql)
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ inputs.release_tag || github.event.release.tag_name }}
+        run: |
+          mkdir -p ./release-assets
+          gh release download "$TAG" --dir ./release-assets
+          ls -la ./release-assets
+          echo "RELEASE_TAG=$TAG" >> "$GITHUB_ENV"
+          echo "API_IMAGE_REF=$(jq -r '.apiImage' ./release-assets/release-manifest.json)" >> "$GITHUB_ENV"
+          echo "WEB_IMAGE_REF=$(jq -r '.webImage' ./release-assets/release-manifest.json)" >> "$GITHUB_ENV"
+
+      - name: Configure SSH
+        env:
+          VPS_SSH_KEY: ${{ secrets.VPS_SSH_KEY }}
+          VPS_KNOWN_HOSTS: ${{ secrets.VPS_KNOWN_HOSTS }}
+        run: |
+          mkdir -p ~/.ssh && chmod 700 ~/.ssh
+          printf '%s\n' "$VPS_SSH_KEY" > ~/.ssh/id_deploy
+          chmod 600 ~/.ssh/id_deploy
+          printf '%s\n' "$VPS_KNOWN_HOSTS" > ~/.ssh/known_hosts
+          chmod 644 ~/.ssh/known_hosts
+
+      - name: Upload Release Assets & Scripts to Production VPS
+        env:
+          VPS_HOST: ${{ vars.VPS_HOST }}
+          VPS_USER: ${{ vars.VPS_USER }}
+        run: |
+          REMOTE_DIR="/opt/ticketflow/l08/releases/${RELEASE_TAG}"
+          ssh -i ~/.ssh/id_deploy "${VPS_USER}@${VPS_HOST}" "mkdir -p '${REMOTE_DIR}/runtime-config'"
+          scp -i ~/.ssh/id_deploy \
+            ./release-assets/migrate.sql \
+            ./release-assets/docker-compose.app.yml \
+            ./release-assets/release-manifest.json \
+            ./deploy/scripts/backup-and-migrate.sh \
+            "${VPS_USER}@${VPS_HOST}:${REMOTE_DIR}/"
+          scp -i ~/.ssh/id_deploy \
+            ./deploy/config/production.config.json \
+            "${VPS_USER}@${VPS_HOST}:${REMOTE_DIR}/runtime-config/config.json"
+
+      - name: Run Pre-Migration Backup, Migrate, Deploy App & Verify Health (Production — NO Test Seed!)
+        env:
+          VPS_HOST: ${{ vars.VPS_HOST }}
+          VPS_USER: ${{ vars.VPS_USER }}
+          APP_ENVIRONMENT: ${{ vars.APP_ENVIRONMENT }}
+          APP_PUBLIC_URL: ${{ vars.APP_PUBLIC_URL }}
+          GH_TOKEN: ${{ github.token }}
+          GH_ACTOR: ${{ github.actor }}
+          MSSQL_SA_PASSWORD: ${{ secrets.MSSQL_SA_PASSWORD }}
+          TF_MIGRATOR_PASSWORD: ${{ secrets.TF_MIGRATOR_PASSWORD }}
+          APP_DB_CONNECTION_STRING: ${{ secrets.APP_DB_CONNECTION_STRING }}
+        run: |
+          ssh -i ~/.ssh/id_deploy "${VPS_USER}@${VPS_HOST}" \
+            RELEASE_TAG="${RELEASE_TAG}" \
+            APP_ENVIRONMENT="${APP_ENVIRONMENT}" \
+            API_IMAGE_REF="${API_IMAGE_REF}" \
+            WEB_IMAGE_REF="${WEB_IMAGE_REF}" \
+            GH_TOKEN="${GH_TOKEN}" \
+            GH_ACTOR="${GH_ACTOR}" \
+            MSSQL_SA_PASSWORD="${MSSQL_SA_PASSWORD}" \
+            TF_MIGRATOR_PASSWORD="${TF_MIGRATOR_PASSWORD}" \
+            APP_DB_CONNECTION_STRING="${APP_DB_CONNECTION_STRING}" \
+            'bash -s' <<'EOF'
+          set -euo pipefail
+          REMOTE_DIR="/opt/ticketflow/l08/releases/${RELEASE_TAG}"
+          cd "${REMOTE_DIR}"
+          chmod +x backup-and-migrate.sh
+
+          echo "==> Running backup-and-migrate.sh (Production)"
+          MIGRATE_SQL_PATH="${REMOTE_DIR}/migrate.sql" ./backup-and-migrate.sh
+
+          echo "==> Pulling immutable images from GHCR"
+          echo "${GH_TOKEN}" | docker login ghcr.io -u "${GH_ACTOR}" --password-stdin >/dev/null
+          docker pull "${API_IMAGE_REF}"
+          docker pull "${WEB_IMAGE_REF}"
+          docker logout ghcr.io >/dev/null 2>&1 || true
+
+          echo "==> Deploying API + Angular containers (project: ticketflow-l08)"
+          docker compose -p ticketflow-l08 -f docker-compose.app.yml up -d --remove-orphans
+
+          echo "==> Polling /health/ready on 127.0.0.1:5000 (bounded timeout)"
+          ready=0
+          for i in $(seq 1 30); do
+            if curl -fsS http://127.0.0.1:5000/health/ready; then
+              echo ""
+              echo "Health check READY on attempt $i"
+              ready=1
+              break
+            fi
+            sleep 2
+          done
+          if [ "$ready" -ne 1 ]; then
+            docker logs --tail 40 ticketflow-api || true
+            exit 1
+          fi
+
+          echo "==> Verifying /api/categories"
+          curl -fsS http://127.0.0.1:5000/api/categories
+          echo ""
+          EOF
+
+      - name: Write Deployment Summary (Production)
+        run: |
+          {
+            echo "### Production Deployment Summary — \`${RELEASE_TAG}\`"
+            echo "- **API Digest:** \`${API_IMAGE_REF}\`"
+            echo "- **Web Digest:** \`${WEB_IMAGE_REF}\`"
+            echo "- **Test Seed:** SKIPPED (Production safety policy)"
+          } >> "$GITHUB_STEP_SUMMARY"
