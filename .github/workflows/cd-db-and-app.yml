@@ -78,20 +78,29 @@ jobs:
           TF_MIGRATOR_PASSWORD: ${{ secrets.TF_MIGRATOR_PASSWORD }}
           APP_DB_CONNECTION_STRING: ${{ secrets.APP_DB_CONNECTION_STRING }}
         run: |
-          ssh -i ~/.ssh/id_deploy "${VPS_USER}@${VPS_HOST}" \
-            RELEASE_TAG="${RELEASE_TAG}" \
-            APP_ENVIRONMENT="${APP_ENVIRONMENT}" \
-            API_IMAGE_REF="${API_IMAGE_REF}" \
-            WEB_IMAGE_REF="${WEB_IMAGE_REF}" \
-            GH_TOKEN="${GH_TOKEN}" \
-            GH_ACTOR="${GH_ACTOR}" \
-            MSSQL_SA_PASSWORD="${MSSQL_SA_PASSWORD}" \
-            TF_MIGRATOR_PASSWORD="${TF_MIGRATOR_PASSWORD}" \
-            APP_DB_CONNECTION_STRING="${APP_DB_CONNECTION_STRING}" \
-            'bash -s' <<'EOF'
-          set -euo pipefail
           REMOTE_DIR="/opt/ticketflow/l08/releases/${RELEASE_TAG}"
+          umask 077
+          {
+            printf 'RELEASE_TAG=%q\n' "$RELEASE_TAG"
+            printf 'APP_ENVIRONMENT=%q\n' "$APP_ENVIRONMENT"
+            printf 'API_IMAGE_REF=%q\n' "$API_IMAGE_REF"
+            printf 'WEB_IMAGE_REF=%q\n' "$WEB_IMAGE_REF"
+            printf 'GH_TOKEN=%q\n' "$GH_TOKEN"
+            printf 'GH_ACTOR=%q\n' "$GH_ACTOR"
+            printf 'MSSQL_SA_PASSWORD=%q\n' "$MSSQL_SA_PASSWORD"
+            printf 'TF_MIGRATOR_PASSWORD=%q\n' "$TF_MIGRATOR_PASSWORD"
+            printf 'APP_DB_CONNECTION_STRING=%q\n' "$APP_DB_CONNECTION_STRING"
+          } > /tmp/deploy.env
+          scp -i ~/.ssh/id_deploy /tmp/deploy.env "${VPS_USER}@${VPS_HOST}:${REMOTE_DIR}/.env.deploy"
+          rm -f /tmp/deploy.env
+
+          ssh -i ~/.ssh/id_deploy "${VPS_USER}@${VPS_HOST}" "REMOTE_DIR='${REMOTE_DIR}' bash -s" <<'EOF'
+          set -euo pipefail
           cd "${REMOTE_DIR}"
+          trap 'rm -f "${REMOTE_DIR}/.env.deploy"' EXIT
+          set -a
+          source "${REMOTE_DIR}/.env.deploy"
+          set +a
           chmod +x backup-and-migrate.sh
 
           echo "==> Running backup-and-migrate.sh (Staging)"
@@ -203,20 +212,29 @@ jobs:
           TF_MIGRATOR_PASSWORD: ${{ secrets.TF_MIGRATOR_PASSWORD }}
           APP_DB_CONNECTION_STRING: ${{ secrets.APP_DB_CONNECTION_STRING }}
         run: |
-          ssh -i ~/.ssh/id_deploy "${VPS_USER}@${VPS_HOST}" \
-            RELEASE_TAG="${RELEASE_TAG}" \
-            APP_ENVIRONMENT="${APP_ENVIRONMENT}" \
-            API_IMAGE_REF="${API_IMAGE_REF}" \
-            WEB_IMAGE_REF="${WEB_IMAGE_REF}" \
-            GH_TOKEN="${GH_TOKEN}" \
-            GH_ACTOR="${GH_ACTOR}" \
-            MSSQL_SA_PASSWORD="${MSSQL_SA_PASSWORD}" \
-            TF_MIGRATOR_PASSWORD="${TF_MIGRATOR_PASSWORD}" \
-            APP_DB_CONNECTION_STRING="${APP_DB_CONNECTION_STRING}" \
-            'bash -s' <<'EOF'
-          set -euo pipefail
           REMOTE_DIR="/opt/ticketflow/l08/releases/${RELEASE_TAG}"
+          umask 077
+          {
+            printf 'RELEASE_TAG=%q\n' "$RELEASE_TAG"
+            printf 'APP_ENVIRONMENT=%q\n' "$APP_ENVIRONMENT"
+            printf 'API_IMAGE_REF=%q\n' "$API_IMAGE_REF"
+            printf 'WEB_IMAGE_REF=%q\n' "$WEB_IMAGE_REF"
+            printf 'GH_TOKEN=%q\n' "$GH_TOKEN"
+            printf 'GH_ACTOR=%q\n' "$GH_ACTOR"
+            printf 'MSSQL_SA_PASSWORD=%q\n' "$MSSQL_SA_PASSWORD"
+            printf 'TF_MIGRATOR_PASSWORD=%q\n' "$TF_MIGRATOR_PASSWORD"
+            printf 'APP_DB_CONNECTION_STRING=%q\n' "$APP_DB_CONNECTION_STRING"
+          } > /tmp/deploy.env
+          scp -i ~/.ssh/id_deploy /tmp/deploy.env "${VPS_USER}@${VPS_HOST}:${REMOTE_DIR}/.env.deploy"
+          rm -f /tmp/deploy.env
+
+          ssh -i ~/.ssh/id_deploy "${VPS_USER}@${VPS_HOST}" "REMOTE_DIR='${REMOTE_DIR}' bash -s" <<'EOF'
+          set -euo pipefail
           cd "${REMOTE_DIR}"
+          trap 'rm -f "${REMOTE_DIR}/.env.deploy"' EXIT
+          set -a
+          source "${REMOTE_DIR}/.env.deploy"
+          set +a
           chmod +x backup-and-migrate.sh
 
           echo "==> Running backup-and-migrate.sh (Production)"
