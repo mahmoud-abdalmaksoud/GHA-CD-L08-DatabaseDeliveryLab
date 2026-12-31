@@ -8,6 +8,7 @@ public class TicketFlowDbContext(DbContextOptions<TicketFlowDbContext> options) 
     public DbSet<EventCategory> EventCategories => Set<EventCategory>();
     public DbSet<EventItem> Events => Set<EventItem>();
     public DbSet<Order> Orders => Set<Order>();
+    public DbSet<Venue> Venues => Set<Venue>();
 
     protected override void OnModelCreating(ModelBuilder modelBuilder)
     {
@@ -38,6 +39,15 @@ public class TicketFlowDbContext(DbContextOptions<TicketFlowDbContext> options) 
              .WithMany()
              .HasForeignKey(x => x.EventItemId)
              .OnDelete(DeleteBehavior.Cascade);
+        });
+
+        modelBuilder.Entity<Venue>(b =>
+        {
+            b.HasKey(x => x.Id);
+            b.Property(x => x.Code).HasMaxLength(32).IsRequired();
+            b.Property(x => x.Name).HasMaxLength(150).IsRequired();
+            b.Property(x => x.City).HasMaxLength(100).IsRequired();
+            b.HasIndex(x => x.Code).IsUnique();
         });
     }
 }
