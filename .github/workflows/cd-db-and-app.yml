@@ -61,6 +61,7 @@ jobs:
             ./release-assets/docker-compose.app.yml \
             ./release-assets/release-manifest.json \
             ./deploy/scripts/backup-and-migrate.sh \
+            ./deploy/scripts/seed-staging-only.sql \
             "${VPS_USER}@${VPS_HOST}:${REMOTE_DIR}/"
           scp -i ~/.ssh/id_deploy \
             ./deploy/config/staging.config.json \
@@ -106,6 +107,11 @@ jobs:
           echo "==> Running backup-and-migrate.sh (Staging)"
           MIGRATE_SQL_PATH="${REMOTE_DIR}/migrate.sql" ./backup-and-migrate.sh
 
+          echo "==> Applying Test Reference Data (STAGING ONLY!)"
+          docker exec -i ticketflow-sqlserver /opt/mssql-tools18/bin/sqlcmd \
+            -S localhost -U tf_migrator -P "${TF_MIGRATOR_PASSWORD}" -b -C -d TicketFlowDb \
+            < "${REMOTE_DIR}/seed-staging-only.sql"
+
           echo "==> Pulling immutable images from GHCR"
           echo "${GH_TOKEN}" | docker login ghcr.io -u "${GH_ACTOR}" --password-stdin >/dev/null
           docker pull "${API_IMAGE_REF}"
@@ -139,12 +145,25 @@ jobs:
           echo ""
           EOF
 
-      - name: Write Deployment Summary (Staging)
+      - name: Run Isolated Playwright E2E against Staging VPS
+        id: e2e
+        working-directory: tests/TicketFlow.E2E
+        env:
+          APP_URL: ${{ vars.APP_PUBLIC_URL }}
+        run: |
+          npm install --no-audit --no-fund
+          npx playwright install --with-deps chromium
+          npm test
+
+      - name: Write Deployment & E2E Summary (Staging)
+        if: always()
         run: |
           {
             echo "### Staging Deployment Summary — \`${RELEASE_TAG}\`"
             echo "- **API Digest:** \`${API_IMAGE_REF}\`"
             echo "- **Web Digest:** \`${WEB_IMAGE_REF}\`"
+            echo "- **Test Reference Seed:** Applied (\`seed-staging-only.sql\` — STAGING ONLY)"
+            echo "- **Playwright E2E Gate:** \`${{ steps.e2e.outcome }}\`"
             echo "- **URL:** ${APP_PUBLIC_URL:-http://84.13.129.236}"
           } >> "$GITHUB_STEP_SUMMARY"
 
