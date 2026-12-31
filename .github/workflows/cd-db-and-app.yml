@@ -1,0 +1,48 @@
+name: CD — Database Migration & App Promotion (Staging -> Production)
+
+on:
+  release:
+    types: [published]
+  workflow_dispatch:
+    inputs:
+      release_tag:
+        description: 'Release tag to deploy (e.g., v1.0.0)'
+        required: true
+        type: string
+
+permissions:
+  contents: read
+
+jobs:
+  deploy-staging:
+    runs-on: ubuntu-latest
+    environment:
+      name: staging
+      url: ${{ vars.APP_PUBLIC_URL }}
+    concurrency:
+      group: deploy-staging
+      cancel-in-progress: false
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Download Release Assets (including migrate.sql)
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ inputs.release_tag || github.event.release.tag_name }}
+        run: |
+          mkdir -p ./release-assets
+          gh release download "$TAG" --dir ./release-assets
+          ls -la ./release-assets
+
+      # TODO (Milestone 2):
+      # 1. Configure SSH using Environment Secrets (VPS_SSH_KEY, VPS_KNOWN_HOSTS, VPS_USER, VPS_HOST)
+      # 2. Copy release-assets/migrate.sql & docker-compose.app.yml & deploy/scripts/backup-and-migrate.sh to Staging VPS
+      # 3. Run backup-and-migrate.sh on Staging VPS
+      # 4. (Milestone 3) Run deploy/scripts/seed-staging-only.sql ONLY in staging!
+      # 5. Deploy API + Angular containers using digests from release-manifest.json + staging.config.json
+      # 6. Poll /health/ready with bounded timeout & run Playwright E2E against Staging VPS
+
+      - name: Placeholder
+        run: |
+          echo "TODO: Complete deploy-staging and add deploy-production (with Manual Approval & NO test seed!) in Milestones 2-3."
+          exit 1
