@@ -1,5 +1,5 @@
 -- =============================================================================
--- Milestone 1 TODO: Least-Privilege SQL Server Accounts Setup
+-- Milestone 1: Least-Privilege SQL Server Accounts Setup (Idempotent)
 -- Run ONCE per VPS (as `sa`) during initial database provisioning.
 -- Passwords are supplied via sqlcmd variables: -v MIGRATOR_PWD="..." APP_PWD="..."
 -- =============================================================================
@@ -10,10 +10,46 @@ BEGIN
 END
 GO
 
--- TODO 1: Create server login & DB user `tf_migrator` in [TicketFlowDb]
---         Grant ONLY the roles needed for schema migrations & reference seeding
---         (e.g., db_ddladmin, db_datareader, db_datawriter — or db_owner scoped to TicketFlowDb ONLY, NOT sysadmin!).
+-- 1. Create server login `tf_migrator` (idempotent)
+USE [master];
+GO
 
--- TODO 2: Create server login & DB user `tf_app_user` in [TicketFlowDb]
---         Grant ONLY `db_datareader` and `db_datawriter` (NO DDL permissions!).
---         Verify that `CREATE TABLE` fails with Permission Denied under `tf_app_user`.
+IF SUSER_ID(N'tf_migrator') IS NULL
+BEGIN
+    CREATE LOGIN [tf_migrator] WITH PASSWORD = N'$(MIGRATOR_PWD)', CHECK_POLICY = ON, CHECK_EXPIRATION = OFF;
+END
+GO
+
+-- 2. Create server login `tf_app_user` (idempotent)
+IF SUSER_ID(N'tf_app_user') IS NULL
+BEGIN
+    CREATE LOGIN [tf_app_user] WITH PASSWORD = N'$(APP_PWD)', CHECK_POLICY = ON, CHECK_EXPIRATION = OFF;
+END
+GO
+
+-- 3. Map DB users and grant least-privilege roles inside [TicketFlowDb] ONLY
+USE [TicketFlowDb];
+GO
+
+-- `tf_migrator`: DDL + Read/Write scoped to TicketFlowDb ONLY (NOT sysadmin!)
+IF USER_ID(N'tf_migrator') IS NULL
+BEGIN
+    CREATE USER [tf_migrator] FOR LOGIN [tf_migrator];
+END
+GO
+
+ALTER ROLE [db_ddladmin] ADD MEMBER [tf_migrator];
+ALTER ROLE [db_datareader] ADD MEMBER [tf_migrator];
+ALTER ROLE [db_datawriter] ADD MEMBER [tf_migrator];
+GO
+
+-- `tf_app_user`: Read/Write ONLY (NO DDL permissions!)
+IF USER_ID(N'tf_app_user') IS NULL
+BEGIN
+    CREATE USER [tf_app_user] FOR LOGIN [tf_app_user];
+END
+GO
+
+ALTER ROLE [db_datareader] ADD MEMBER [tf_app_user];
+ALTER ROLE [db_datawriter] ADD MEMBER [tf_app_user];
+GO

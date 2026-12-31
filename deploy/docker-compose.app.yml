@@ -8,8 +8,8 @@ services:
       APP_ENVIRONMENT: "${APP_ENVIRONMENT:-Staging}"
       APP_VERSION: "${RELEASE_TAG:-local}"
       ConnectionStrings__TicketFlowDb: "${APP_DB_CONNECTION_STRING:?APP_DB_CONNECTION_STRING (tf_app_user) is required}"
-    extra_hosts:
-      - "host.docker.internal:host-gateway"
+    networks:
+      - ticketflow-net
     ports:
       - "127.0.0.1:5000:8080"
 
@@ -22,3 +22,8 @@ services:
       - ./runtime-config:/usr/share/nginx/html/assets:ro
     ports:
       - "127.0.0.1:5100:80"
+
+networks:
+  ticketflow-net:
+    name: ticketflow-net
+    external: true
